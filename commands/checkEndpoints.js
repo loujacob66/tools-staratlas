@@ -1,72 +1,55 @@
+
 const { runEndpointCheck } = require("../lib/endpointUtils");
-const { getPm2JobEnvMap } = require("../lib/pm2-utils");
 const { findConfigFile } = require("../lib/fileUtils");
-const { sendPushoverAlert } = require("../lib/notify");
+const sendPushoverAlert = require("../lib/notify");  // ✅ fixed import
 const path = require("path");
 const fs = require("fs");
 const JSON5 = require("json5");
-const { logSection, logInfo } = require("../lib/logger-enhanced");
 
-function normalizeArgs(args = []) {
-  const out = {};
-  for (const arg of args) {
-    if (arg === "--pushover") out.pushover = true;
+function extractLabel(url) {
+  try {
+    const host = new URL(url).hostname;
+    return host.split(".")[0];
+  } catch {
+    return "?";
   }
-  return out;
 }
 
-module.exports = async function checkEndpoints(options) {
-  if (Array.isArray(options)) options = normalizeArgs(options);
+function formatEndpointLine(ep, isHealthy) {
+  const check = isHealthy ? "✅" : "❌";
+  const emoji = ep.name.includes("W") ? "⚪️" : "🟢";
+  const label = extractLabel(ep.url);
+  return `${check} ${ep.name} ${emoji}  ${label}`;
+}
 
-  console.log("[check] options:", options);
-  logSection("Endpoint Check");
-  const filePath = findConfigFile("endpoints.json5", options.configDir, options);
-  const detectedDir = path.dirname(filePath);
-  logInfo(`Using config from: ${filePath}`);
+module.exports = async function checkEndpoints(options = []) {
+  const wantsPushover = Array.isArray(options) && options.includes("--pushover");
+
+  let configDir;
+  const configDirIndex = options.findIndex((x) => x === "--config-dir");
+  if (configDirIndex !== -1 && typeof options[configDirIndex + 1] === "string") {
+    configDir = options[configDirIndex + 1];
+  }
+
+  const filePath = findConfigFile("endpoints.json5", configDir);
 
   const allEndpoints = JSON5.parse(fs.readFileSync(filePath, "utf8"));
-  const healthy = await runEndpointCheck(detectedDir, options);
+  const healthy = await runEndpointCheck(allEndpoints);
 
-  if (options.pushover) {
-    const jobMap = getPm2JobEnvMap();
-    const readUrls = new Set();
-    const writeUrls = new Set();
+  const outputLines = allEndpoints.map((ep) => {
+    const isHealthy = healthy.some((h) => h.name === ep.name);
+    return formatEndpointLine(ep, isHealthy);
+  });
 
-    for (const env of Object.values(jobMap)) {
-      const read = env?.SOLANA_RPC_URL_READ?.replace(/\/+$/, "");
-      const write = env?.SOLANA_RPC_URL_WRITE?.replace(/\/+$/, "");
-      if (read) readUrls.add(read);
-      if (write) writeUrls.add(write);
-    }
+  const readCount = healthy.filter((ep) => !ep.name.includes("W")).length;
+  const writeCount = healthy.filter((ep) => ep.name.includes("W")).length;
+  const summaryLine = `\n📢 ✅ ${healthy.length} healthy endpoints: ${readCount} read, ${writeCount} write`;
 
-    const healthyUrls = new Set(healthy.map(e => e.url.replace(/\/+$/, "")));
+  const fullOutput = [...outputLines, summaryLine].join("\n");
+  console.log(fullOutput);
 
-    const lines = [];
-    let readCount = 0;
-    let writeCount = 0;
-
-    for (const e of allEndpoints) {
-      const url = e.url.replace(/\/+$/, "");
-      const isHealthy = healthyUrls.has(url);
-      const isRead = readUrls.has(url);
-      const isWrite = writeUrls.has(url);
-
-      const status = isHealthy ? "✅" : "❌";
-      let usage = "";
-      if (isRead) {
-        usage = "🟢";
-        readCount++;
-      } else if (isWrite) {
-        usage = "⚪";
-        writeCount++;
-      }
-
-      lines.push(`${status} ${e.name} ${usage}`);
-    }
-
-    const summary = `✅ ${healthy.length} healthy endpoints: ${readCount} read, ${writeCount} write\n`;
-    const message = `${summary}\n${lines.join("\n")}`;
-
-    await sendPushoverAlert(message.slice(0, 1024));
+  if (wantsPushover) {
+    console.log("📲 sending pushover...");
+    await sendPushoverAlert(fullOutput + "\n📲 Pushover alert sent.");
   }
 };
