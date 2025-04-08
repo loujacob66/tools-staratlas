@@ -3,7 +3,7 @@ const JSON5 = require("json5");
 const path = require("path");
 const { log, logSuccess, logError, logSection } = require("../lib/logger-enhanced");
 const { getPm2JobEnvMap } = require("../lib/pm2-utils");
-const { sendPushoverAlert } = require("../lib/notify");
+const sendPushoverAlert = require("../lib/notify");
 const { findConfigFile } = require("../lib/fileUtils");
 
 function normalizeArgs(args = []) {

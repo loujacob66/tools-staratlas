@@ -10,7 +10,7 @@ const {
   assignNewReadEndpoints,
 } = require("../lib/rotationUtils");
 const { findConfigFile } = require("../lib/fileUtils");
-const { sendPushoverAlert } = require("../lib/notify");
+const sendPushoverAlert = require("../lib/notify");
 const { log, logSection } = require("../lib/logger-enhanced");
 
 function stopAndRestartJob(jobName, configPath) {
@@ -150,7 +150,8 @@ module.exports = async function rotate(_args, rawOptions = {}) {
 
   log(`✅ Rotation complete (${dryRun ? "simulated" : "live"})`);
 
-  if (!dryRun && pushover) {
+  if (pushover) {
+    console.log("📲 sending pushover...");
     await sendPushoverAlert("✅ Endpoint rotation completed successfully.");
   }
 };
