@@ -1,93 +1,42 @@
-const fs = require("fs");
-const JSON5 = require("json5");
-const path = require("path");
-const { log, logSuccess, logError, logSection } = require("../lib/logger-enhanced");
-const { getPm2JobEnvMap } = require("../lib/pm2-utils");
+const { loadAllConfigs } = require("../lib/configUtils");
+const { checkEndpointHealthLive } = require("../lib/endpointUtils");
+const { groupJobsByEndpoint, extractJobEndpointInfo } = require("../lib/rotationUtils");
+const { log } = require("../lib/logger");
 const sendPushoverAlert = require("../lib/notify");
-const { findConfigFile } = require("../lib/fileUtils");
+const { formatStatusSummary } = require("../lib/statusReporter");
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const JSON5 = require("json5");
 
-function normalizeArgs(args = []) {
-  const out = {};
-  for (const arg of args) {
-    if (arg === "--pushover") out.pushover = true;
-  }
-  return out;
-}
+module.exports = async function showStatus({ configDir, alert }) {
+  const configs = await loadAllConfigs(configDir);
+  const jobInfo = extractJobEndpointInfo(configs);
+  const { healthy, invalid } = await checkEndpointHealthLive(configDir);
 
-async function showStatus(options = {}) {
-  if (Array.isArray(options)) options = normalizeArgs(options);
-
-  console.log("[status] options:", options);
-  const { configDir, pushover } = options;
-
-  logSection("Endpoint Usage Overview");
-
-  const filePath = findConfigFile("healthy-endpoints.json5", configDir, { pushover });
-
-  if (!fs.existsSync(filePath)) {
-    logError(`healthy-endpoints.json5 not found in ${filePath}`);
-    if (pushover) {
-      await sendPushoverAlert("🚨 healthy-endpoints.json5 not found.");
-    }
-    process.exit(1);
+  const endpointPath = path.join(
+    configDir || path.resolve(os.homedir(), "pm2-configs"),
+    "endpoints.json5"
+  );
+  const endpoints = JSON5.parse(fs.readFileSync(endpointPath, "utf8"));
+  const endpointUrlToLabelMap = {};
+  for (const entry of endpoints) {
+    endpointUrlToLabelMap[entry.url] = entry.name;
   }
 
-  const healthy = JSON5.parse(fs.readFileSync(filePath, "utf8"));
-  const jobMap = getPm2JobEnvMap();
+  const jobsByEndpoint = groupJobsByEndpoint(jobInfo.jobs, endpointUrlToLabelMap);
 
-  const jobsByEndpoint = {};
-  const healthyUrls = {};
-  const usedHealthy = new Set();
-  const invalidJobs = [];
+  const summary = formatStatusSummary({
+    jobsByEndpoint,
+    skippedJobs: jobInfo.skipped,
+    healthyLabels: healthy,
+    totalLabels: healthy.length + invalid.length,
+    logPath: null,
+  });
 
-  for (const e of healthy) {
-    const url = e.url.replace(/\/+$/, "");
-    healthyUrls[url] = e.name;
-    jobsByEndpoint[e.name] = [];
+  log(summary.consoleText);
+
+  if (alert) {
+    await sendPushoverAlert(summary.pushoverText);
   }
-
-  for (const [jobName, env] of Object.entries(jobMap)) {
-    const rawUrl = env.SOLANA_RPC_URL_READ;
-    if (!rawUrl) continue;
-
-    const url = rawUrl.replace(/\/+$/, "");
-    const label = healthyUrls[url];
-
-    if (label) {
-      jobsByEndpoint[label].push(jobName);
-      usedHealthy.add(label);
-    } else {
-      invalidJobs.push({ job: jobName, url });
-    }
-  }
-
-  // Grouped output by endpoint
-  const sortedLabels = Object.keys(jobsByEndpoint).sort();
-  for (const label of sortedLabels) {
-    const jobs = jobsByEndpoint[label];
-    if (jobs.length > 0) {
-      log(`✅ ${label} (${jobs.length} job${jobs.length !== 1 ? "s" : ""})`);
-      jobs.forEach(j => log(`   • ${j}`));
-    } else {
-      log(`⚪ ${label} (unused)`);
-    }
-  }
-
-  if (invalidJobs.length > 0) {
-    logSection("Jobs Using Invalid or Untracked Endpoints");
-    for (const { job, url } of invalidJobs) {
-      logError(`⛔ ${job} → ${url}`);
-    }
-  }
-
-  if (pushover) {
-    const total = Object.values(jobsByEndpoint).reduce((sum, list) => sum + list.length, 0);
-    const report = [`${total} jobs using ${usedHealthy.size} healthy endpoints.`];
-    if (invalidJobs.length > 0) {
-      report.push(`${invalidJobs.length} job(s) using invalid endpoints.`);
-    }
-    sendPushoverAlert(report.join("\n"));
-  }
-}
-
-module.exports = showStatus;
+};
