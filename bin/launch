@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+require('../config/configLoader').loadEnvConfig();
 
 const path = require("path");
 const minimist = require("minimist");

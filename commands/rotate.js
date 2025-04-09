@@ -65,9 +65,8 @@ module.exports = async function rotate(_args, rawOptions = {}) {
   const seed = Number(options.seed || 0);
   const configDir = options.configDir;
 
-  const baseDir =
+  const baseDir = configDir || require("os").homedir() + "/pm2-configs";
     configDir ||
-    path.dirname(findConfigFile("endpoints.json5", process.cwd(), { silent: true })) ||
     path.resolve(os.homedir(), "pm2-configs");
 
   logSection("Endpoint Rotation");
@@ -98,10 +97,10 @@ module.exports = async function rotate(_args, rawOptions = {}) {
   const jobsToUpdate = only ? [only] : Object.keys(newAssignments);
 
   for (const jobName of jobsToUpdate) {
-    const fromLive = (liveEnv[jobName]?.SOLANA_RPC_URL_READ || "").replace(/\/+$/, "");
+    const fromLive = liveEnv[jobName] && typeof liveEnv[jobName].SOLANA_RPC_URL_READ === "string" ? liveEnv[jobName].SOLANA_RPC_URL_READ.replace(/\/+$/, "") : "";
     const to = newAssignments[jobName];
-    const toNormalized = to.replace(/\/+$/, "");
 
+    const toNormalized = typeof to === "string" ? to.replace(/\/+$/, "") : "";
     const label = healthy.find(e => e.url.replace(/\/+$/, "") === toNormalized)?.name || "(unknown)";
 
     const shouldSkip = fromLive === toNormalized && !force;
